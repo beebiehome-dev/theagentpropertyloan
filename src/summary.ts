@@ -4,7 +4,13 @@ import {
   type AssessmentInput,
   type AssessmentResult,
 } from "./calc";
-import { formatBaht, formatBahtPerMonth, formatBahtRange, formatNumber } from "./format";
+import { formatBaht, formatBahtPerMonth, formatNumber } from "./format";
+import {
+  approvalGuidanceItems,
+  downPaymentDisplay,
+  dsrBreakdownLines,
+  zeroLoanExplanation,
+} from "./guidance";
 
 export function buildLineSummary(input: AssessmentInput, result: AssessmentResult): string {
   const lines = [
@@ -40,19 +46,40 @@ export function buildLineSummary(input: AssessmentInput, result: AssessmentResul
     "",
     `รายได้ที่ธนาคารรับรองรวม: ${formatBahtPerMonth(result.recognizedMonthlyIncome)}`,
     `เกณฑ์ DSR: ${result.dsrPercent}%`,
+    ...dsrBreakdownLines(result),
     `ผ่อนบ้านได้ต่อเดือน: ${formatBahtPerMonth(result.monthlyHousingCapacity)}`,
     `วงเงินกู้เบื้องต้น (ประเมินที่ 6.5% ต่อปี): ${formatBaht(result.maxLoanAmount)}`,
-    `วงเงินกู้โดยประมาณ: ${formatNumber(result.conservativeLoanAmount)} – ${formatNumber(result.standardLoanAmount)} บาท`,
-    `ค่างวดช่วงโปรโมชัน 3 ปีแรก (~3.5% ต่อปี): ${formatBahtPerMonth(result.promoInstallment)}`,
-    `ค่างวดระยะยาว (~6.5% ต่อปี): ${formatBahtPerMonth(result.longTermInstallment)}`,
-    `สถานะเบื้องต้น: ${result.statusLabel}`,
   );
 
-  if (result.houseFit) {
+  if (result.maxLoanAmount > 0) {
     lines.push(
-      `เกณฑ์ LTV: ${result.houseFit.ltv.label}`,
-      `เงินดาวน์โดยประมาณ: ${formatBahtRange(result.houseFit.estimatedDownPaymentMin, result.houseFit.estimatedDownPaymentMax)}`,
+      `วงเงินกู้โดยประมาณ: ${formatNumber(result.conservativeLoanAmount)} – ${formatNumber(result.standardLoanAmount)} บาท`,
+      `ค่างวดช่วงโปรโมชัน 3 ปีแรก (~3.5% ต่อปี): ${formatBahtPerMonth(result.promoInstallment)}`,
+      `ค่างวดระยะยาว (~6.5% ต่อปี): ${formatBahtPerMonth(result.longTermInstallment)}`,
     );
+  }
+
+  lines.push(`สถานะเบื้องต้น: ${result.statusLabel}`);
+
+  const zeroLoanNote = zeroLoanExplanation(result);
+  if (zeroLoanNote) {
+    lines.push(zeroLoanNote);
+  }
+
+  if (result.houseFit) {
+    lines.push(`เกณฑ์ LTV: ${result.houseFit.ltv.label}`);
+    const downPaymentText = downPaymentDisplay(result);
+    if (downPaymentText) {
+      lines.push(`เงินดาวน์โดยประมาณ: ${downPaymentText}`);
+    }
+  }
+
+  const guidanceItems = approvalGuidanceItems(result);
+  if (guidanceItems.length > 0) {
+    lines.push("", "แนวทางเพิ่มโอกาสกู้ผ่าน");
+    for (const item of guidanceItems) {
+      lines.push(`- ${item}`);
+    }
   }
 
   lines.push(

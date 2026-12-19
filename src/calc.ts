@@ -77,6 +77,33 @@ export interface HouseFitResult {
   close: boolean;
 }
 
+export const DOWN_PAYMENT_UNAVAILABLE_DSR =
+  "ยังไม่สามารถประเมินเงินดาวน์ได้ เนื่องจากภาระหนี้เดิมเต็มเกณฑ์ DSR แล้ว";
+
+export interface DsrBreakdown {
+  recognizedMonthlyIncome: number;
+  dsr: number;
+  dsrPercent: number;
+  maxDebtQuota: number;
+  existingMonthlyDebt: number;
+  remainingHousingCapacity: number;
+}
+
+export interface ApprovalGuidance {
+  show: boolean;
+  debtEqualsDsrCap: boolean;
+  debtOverDsrCap: number;
+  debtReductionToUnlockRoom: number;
+  remainingCapacityIfDebtCleared: number;
+  targetLoanNeeded: number | null;
+  requiredMonthlyForTarget: number | null;
+  monthlyRoomShortfall: number | null;
+  debtReductionForTarget: number | null;
+  stillShortAfterClearingDebt: number | null;
+  additionalRecognizedIncomeNeeded: number | null;
+  additionalIncomePurpose: "unlock" | "target" | null;
+}
+
 export interface AssessmentResult {
   status: AssessmentStatus;
   statusLabel: string;
@@ -100,6 +127,9 @@ export interface AssessmentResult {
   highIncomeDsrUpsideLoan: number | null;
   termComparison: TermComparisonRow[];
   houseFit: HouseFitResult | null;
+  dsrBreakdown: DsrBreakdown;
+  canEstimateDownPayment: boolean;
+  approvalGuidance: ApprovalGuidance;
   tips: string[];
 }
 
@@ -185,14 +215,14 @@ export function feasibleComparisonTerms(maxTermYears: number, selectedTermYears:
     .sort((a, b) => a - b);
 }
 
-function statusLabel(status: AssessmentStatus): string {
+function statusLabel(status: AssessmentStatus, debtEqualsDsrCap = false): string {
   switch (status) {
     case "ready":
       return "พร้อมยื่นกู้เบื้องต้น";
     case "borderline":
       return "ใกล้เคียงเกณฑ์";
     case "debtExceeds":
-      return "ภาระหนี้เดิมสูงกว่าเกณฑ์";
+      return debtEqualsDsrCap ? "ภาระหนี้เดิมเต็มเกณฑ์ DSR" : "ภาระหนี้เดิมสูงกว่าเกณฑ์";
     case "priceGap":
       return "วงเงินยังไม่ครอบคลุมราคาบ้าน";
     default:
@@ -212,7 +242,13 @@ function buildTips(
   }
 
   if (result.status === "debtExceeds") {
-    tips.push("ภาระหนี้ผ่อนต่อเดือนที่มีอยู่เดิมสูงกว่าเกณฑ์ DSR แล้ว ควรพิจารณาปิดหรือลดหนี้บัตรเครดิต รถยนต์ หรือสินเชื่อส่วนบุคคลก่อนยื่นกู้บ้าน");
+    const debtEqualsCap =
+      Math.abs(result.totalExistingMonthlyDebt - result.recognizedMonthlyIncome * result.dsr) < 0.5;
+    tips.push(
+      debtEqualsCap
+        ? "ภาระหนี้เดิมเต็มโควตา DSR พอดี จึงยังไม่มีวงเงินกู้บ้านในเกณฑ์นี้ ควรลดภาระหนี้เดิมหรือเพิ่มผู้กู้ร่วมก่อนยื่น"
+        : "ภาระหนี้ผ่อนต่อเดือนที่มีอยู่เดิมสูงกว่าเกณฑ์ DSR แล้ว ควรพิจารณาปิดหรือลดหนี้บัตรเครดิต รถยนต์ หรือสินเชื่อส่วนบุคคลก่อนยื่นกู้บ้าน",
+    );
     tips.push("หากมีผู้กู้ร่วมที่มีรายได้ประจำและภาระหนี้ต่ำ การเพิ่มผู้กู้ร่วมมักช่วยให้ผ่านเกณฑ์ได้ชัดเจนขึ้น");
     return tips;
   }
@@ -268,6 +304,145 @@ function buildTips(
 
 function houseFitLtvMaxFallback(homeOrder: HomeOrder): number {
   return ltvPolicy(homeOrder, null).max;
+}
+
+export function dsrDebtQuota(recognizedMonthlyIncome: number, dsr: number): number {
+  return Math.max(0, recognizedMonthlyIncome) * Math.max(0, dsr);
+}
+
+export function remainingHousingCapacity(
+  recognizedMonthlyIncome: number,
+  existingMonthlyDebt: number,
+): number {
+  const dsr = dsrForIncome(recognizedMonthlyIncome);
+  return Math.max(0, dsrDebtQuota(recognizedMonthlyIncome, dsr) - Math.max(0, existingMonthlyDebt));
+}
+
+export function additionalRecognizedIncomeNeeded(
+  currentRecognizedIncome: number,
+  existingMonthlyDebt: number,
+  neededMonthlyCapacity: number,
+): number {
+  const recognized = Math.max(0, currentRecognizedIncome);
+  const debt = Math.max(0, existingMonthlyDebt);
+  const needed = Math.max(0, neededMonthlyCapacity);
+  if (remainingHousingCapacity(recognized, debt) + 1e-9 >= needed) return 0;
+
+  let high = 1;
+  while (
+    remainingHousingCapacity(recognized + high, debt) + 1e-9 < needed &&
+    high < 10_000_000
+  ) {
+    high *= 2;
+  }
+
+  let low = 0;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (remainingHousingCapacity(recognized + mid, debt) + 1e-9 >= needed) {
+      high = mid;
+    } else {
+      low = mid + 1;
+    }
+  }
+  return low;
+}
+
+function buildDsrBreakdown(
+  recognizedMonthlyIncome: number,
+  dsr: number,
+  existingMonthlyDebt: number,
+  remainingCapacity: number,
+): DsrBreakdown {
+  return {
+    recognizedMonthlyIncome,
+    dsr,
+    dsrPercent: Math.round(dsr * 100),
+    maxDebtQuota: dsrDebtQuota(recognizedMonthlyIncome, dsr),
+    existingMonthlyDebt,
+    remainingHousingCapacity: remainingCapacity,
+  };
+}
+
+function buildApprovalGuidance(
+  recognizedMonthlyIncome: number,
+  dsr: number,
+  existingMonthlyDebt: number,
+  remainingCapacity: number,
+  maxLoanAmount: number,
+  selectedTermYears: number,
+  houseFit: HouseFitResult | null,
+): ApprovalGuidance {
+  const maxDebtQuota = dsrDebtQuota(recognizedMonthlyIncome, dsr);
+  const debtOverDsrCap = Math.max(0, existingMonthlyDebt - maxDebtQuota);
+  const debtEqualsDsrCap =
+    recognizedMonthlyIncome > 0 && Math.abs(existingMonthlyDebt - maxDebtQuota) < 0.5;
+  const debtReductionToUnlockRoom =
+    remainingCapacity <= 0 && recognizedMonthlyIncome > 0
+      ? Math.max(0, existingMonthlyDebt - maxDebtQuota)
+      : 0;
+  const remainingCapacityIfDebtCleared = remainingHousingCapacity(recognizedMonthlyIncome, 0);
+
+  const loanBelowTarget =
+    houseFit != null && maxLoanAmount < houseFit.targetHousePrice;
+  const show =
+    recognizedMonthlyIncome > 0 && (remainingCapacity <= 0 || loanBelowTarget);
+
+  let targetLoanNeeded: number | null = null;
+  let requiredMonthlyForTarget: number | null = null;
+  let monthlyRoomShortfall: number | null = null;
+  let debtReductionForTarget: number | null = null;
+  let stillShortAfterClearingDebt: number | null = null;
+
+  if (houseFit) {
+    targetLoanNeeded = houseFit.conservativeLoanByLtv;
+    requiredMonthlyForTarget = monthlyPaymentFromPrincipal(
+      targetLoanNeeded,
+      ASSESSMENT_RATE,
+      selectedTermYears,
+    );
+    monthlyRoomShortfall = Math.max(0, requiredMonthlyForTarget - remainingCapacity);
+    debtReductionForTarget = Math.min(existingMonthlyDebt, monthlyRoomShortfall);
+    stillShortAfterClearingDebt = Math.max(
+      0,
+      requiredMonthlyForTarget - remainingCapacityIfDebtCleared,
+    );
+  }
+
+  let extraRecognizedIncomeNeeded: number | null = null;
+  let additionalIncomePurpose: "unlock" | "target" | null = null;
+  if (show) {
+    if (requiredMonthlyForTarget != null && requiredMonthlyForTarget > 0) {
+      extraRecognizedIncomeNeeded = additionalRecognizedIncomeNeeded(
+        recognizedMonthlyIncome,
+        existingMonthlyDebt,
+        requiredMonthlyForTarget,
+      );
+      additionalIncomePurpose = "target";
+    } else if (remainingCapacity <= 0) {
+      extraRecognizedIncomeNeeded = additionalRecognizedIncomeNeeded(
+        recognizedMonthlyIncome,
+        existingMonthlyDebt,
+        1,
+      );
+      additionalIncomePurpose = "unlock";
+    }
+  }
+
+  return {
+    show,
+    debtEqualsDsrCap,
+    debtOverDsrCap,
+    debtReductionToUnlockRoom,
+    remainingCapacityIfDebtCleared,
+    targetLoanNeeded,
+    requiredMonthlyForTarget,
+    monthlyRoomShortfall,
+    debtReductionForTarget,
+    stillShortAfterClearingDebt,
+    additionalRecognizedIncomeNeeded: extraRecognizedIncomeNeeded,
+    additionalIncomePurpose,
+  };
 }
 
 function evaluateHouseFit(
@@ -406,6 +581,27 @@ export function assessHomeLoan(input: AssessmentInput): AssessmentResult {
     houseFit,
   );
 
+  const dsrBreakdown = buildDsrBreakdown(
+    recognizedMonthlyIncome,
+    dsr,
+    totalExistingMonthlyDebt,
+    monthlyHousingCapacity,
+  );
+  const canEstimateDownPayment = !(
+    recognizedMonthlyIncome > 0 &&
+    monthlyHousingCapacity <= 0 &&
+    maxLoanAmount <= 0
+  );
+  const approvalGuidance = buildApprovalGuidance(
+    recognizedMonthlyIncome,
+    dsr,
+    totalExistingMonthlyDebt,
+    monthlyHousingCapacity,
+    maxLoanAmount,
+    selectedTermYears,
+    houseFit,
+  );
+
   const partial = {
     status,
     recognizedPrimaryIncome,
@@ -428,11 +624,14 @@ export function assessHomeLoan(input: AssessmentInput): AssessmentResult {
     highIncomeDsrUpsideLoan,
     termComparison,
     houseFit,
+    dsrBreakdown,
+    canEstimateDownPayment,
+    approvalGuidance,
   };
 
   return {
     ...partial,
-    statusLabel: statusLabel(status),
+    statusLabel: statusLabel(status, approvalGuidance.debtEqualsDsrCap),
     tips: buildTips(partial, input),
   };
 }

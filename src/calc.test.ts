@@ -226,5 +226,113 @@ describe("assessment edge cases", () => {
     expect(result.status).toBe("priceGap");
     expect(result.houseFit?.fits).toBe(false);
     expect(result.houseFit?.gapToLtvLoan).toBeGreaterThan(0);
+    expect(result.approvalGuidance.show).toBe(true);
+    expect(result.approvalGuidance.monthlyRoomShortfall).toBeGreaterThan(0);
+    expect(result.approvalGuidance.additionalRecognizedIncomeNeeded).toBeGreaterThan(0);
+  });
+});
+
+describe("zero headroom and shortfall guidance", () => {
+  const zeroHeadroomInput = baseInput({
+    primary: {
+      monthlyIncome: 25_000,
+      occupation: "employee",
+      age: 27,
+      existingMonthlyDebt: 10_000,
+    },
+    homeOrder: "first",
+    targetHousePrice: 2_800_000,
+    loanTermYears: 30,
+  });
+
+  it("explains the DSR formula when existing debt uses the full 40% quota", () => {
+    const result = assessHomeLoan(zeroHeadroomInput);
+
+    expect(result.recognizedMonthlyIncome).toBe(25_000);
+    expect(result.dsr).toBe(0.4);
+    expect(result.dsrBreakdown.maxDebtQuota).toBe(10_000);
+    expect(result.dsrBreakdown.existingMonthlyDebt).toBe(10_000);
+    expect(result.dsrBreakdown.remainingHousingCapacity).toBe(0);
+    expect(result.monthlyHousingCapacity).toBe(0);
+    expect(result.maxLoanAmount).toBe(0);
+    expect(result.status).toBe("debtExceeds");
+    expect(result.statusLabel).toBe("ภาระหนี้เดิมเต็มเกณฑ์ DSR");
+    expect(result.canEstimateDownPayment).toBe(false);
+    expect(result.houseFit?.estimatedDownPaymentMin).toBe(2_800_000);
+  });
+
+  it("does not treat a zero loan as a full-price down payment recommendation", () => {
+    const result = assessHomeLoan(zeroHeadroomInput);
+    expect(result.canEstimateDownPayment).toBe(false);
+    expect(result.approvalGuidance.show).toBe(true);
+    expect(result.approvalGuidance.debtEqualsDsrCap).toBe(true);
+    expect(result.approvalGuidance.debtReductionToUnlockRoom).toBe(0);
+  });
+
+  it("calculates remaining monthly shortfall and co-borrower income for the target home", () => {
+    const result = assessHomeLoan(zeroHeadroomInput);
+    const guidance = result.approvalGuidance;
+
+    expect(guidance.targetLoanNeeded).toBe(2_520_000);
+    expect(guidance.requiredMonthlyForTarget).toBeCloseTo(
+      monthlyPaymentFromPrincipal(2_520_000, 0.065, 30),
+      6,
+    );
+    expect(guidance.monthlyRoomShortfall).toBeCloseTo(guidance.requiredMonthlyForTarget ?? 0, 6);
+    expect(guidance.stillShortAfterClearingDebt).toBeGreaterThan(0);
+    expect(guidance.additionalIncomePurpose).toBe("target");
+    expect(guidance.additionalRecognizedIncomeNeeded).toBe(25_000);
+    expect(
+      assessHomeLoan({
+        ...zeroHeadroomInput,
+        coBorrower: {
+          monthlyIncome: 25_000,
+          occupation: "employee",
+          age: 27,
+          existingMonthlyDebt: 0,
+        },
+      }).monthlyHousingCapacity,
+    ).toBeGreaterThanOrEqual(guidance.requiredMonthlyForTarget ?? 0);
+  });
+
+  it("shows guidance when a positive loan is still below the target house price", () => {
+    const result = assessHomeLoan(
+      baseInput({
+        primary: {
+          monthlyIncome: 25_000,
+          occupation: "employee",
+          age: 30,
+          existingMonthlyDebt: 2_000,
+        },
+        targetHousePrice: 8_000_000,
+        loanTermYears: 30,
+      }),
+    );
+
+    expect(result.monthlyHousingCapacity).toBeGreaterThan(0);
+    expect(result.maxLoanAmount).toBeGreaterThan(0);
+    expect(result.maxLoanAmount).toBeLessThan(8_000_000);
+    expect(result.canEstimateDownPayment).toBe(true);
+    expect(result.approvalGuidance.show).toBe(true);
+    expect(result.approvalGuidance.monthlyRoomShortfall).toBeGreaterThan(0);
+    expect(result.approvalGuidance.additionalRecognizedIncomeNeeded).toBeGreaterThan(0);
+  });
+
+  it("hides the approval box when income already covers the target home", () => {
+    const result = assessHomeLoan(
+      baseInput({
+        primary: {
+          monthlyIncome: 80_000,
+          occupation: "employee",
+          age: 30,
+          existingMonthlyDebt: 0,
+        },
+        targetHousePrice: 3_500_000,
+      }),
+    );
+
+    expect(result.houseFit?.fits).toBe(true);
+    expect(result.approvalGuidance.show).toBe(false);
+    expect(result.canEstimateDownPayment).toBe(true);
   });
 });

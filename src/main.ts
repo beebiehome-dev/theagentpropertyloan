@@ -13,11 +13,16 @@ import {
 import {
   formatBaht,
   formatBahtPerMonth,
-  formatBahtRange,
   formatMoneyInput,
   formatNumber,
   parseMoneyInput,
 } from "./format";
+import {
+  approvalGuidanceItems,
+  downPaymentDisplay,
+  dsrQuotaLabel,
+  zeroLoanExplanation,
+} from "./guidance";
 import { buildLineSummary } from "./summary";
 
 const INCOME_PRESETS = [25_000, 35_000, 45_000, 60_000, 80_000, 100_000];
@@ -142,12 +147,52 @@ function homeOrderButtons(): string {
     .join("");
 }
 
+function dsrBreakdownMarkup(result: AssessmentResult): string {
+  return `
+    <article class="card dsr-box">
+      <h2>วิธีคิดความสามารถผ่อนบ้าน</h2>
+      <p class="section-lead">ใช้สูตรง่าย ๆ จากรายได้ที่ธนาคารรับรอง เกณฑ์ DSR และภาระหนี้เดิม</p>
+      <ol class="dsr-formula">
+        <li>
+          <span>โควตาภาระหนี้รวมสูงสุด (${dsrQuotaLabel(result)})</span>
+          <strong>${formatBahtPerMonth(result.dsrBreakdown.maxDebtQuota)}</strong>
+        </li>
+        <li>
+          <span>หักภาระหนี้เดิม</span>
+          <strong>${formatBahtPerMonth(result.dsrBreakdown.existingMonthlyDebt)}</strong>
+        </li>
+        <li>
+          <span>คงเหลือความสามารถผ่อนบ้าน</span>
+          <strong>${formatBahtPerMonth(result.dsrBreakdown.remainingHousingCapacity)}</strong>
+        </li>
+      </ol>
+    </article>
+  `;
+}
+
+function approvalGuidanceMarkup(result: AssessmentResult): string {
+  const items = approvalGuidanceItems(result);
+  if (items.length === 0) return "";
+  return `
+    <article class="card guidance-box">
+      <h2>แนวทางเพิ่มโอกาสกู้ผ่าน</h2>
+      <p class="section-lead">ตัวเลขด้านล่างคำนวณจากข้อมูลที่กรอก เพื่อให้เห็นทางเลือกถัดไปได้ชัดขึ้น</p>
+      <ul>
+        ${items.map((item) => `<li>${item}</li>`).join("")}
+      </ul>
+    </article>
+  `;
+}
+
 function resultsMarkup(result: AssessmentResult): string {
+  const zeroLoanNote = zeroLoanExplanation(result);
+  const downPaymentText = downPaymentDisplay(result);
   return `
     <article class="card result-hero">
       <div class="status-badge status-${result.status}">${result.statusLabel}</div>
       <p class="loan-amount">${formatBaht(result.maxLoanAmount)}</p>
       <p class="loan-caption">วงเงินกู้เบื้องต้น ประเมินที่อัตรา 6.5% ต่อปี ระยะเวลา ${result.selectedTermYears} ปี</p>
+      ${zeroLoanNote ? `<p class="note zero-loan-note">${zeroLoanNote}</p>` : ""}
       <div class="metric-grid">
         <div class="metric">
           <span>รายได้ที่ธนาคารรับรอง</span>
@@ -168,7 +213,11 @@ function resultsMarkup(result: AssessmentResult): string {
       </div>
     </article>
 
-    <article class="card range-box">
+    ${dsrBreakdownMarkup(result)}
+
+    ${
+      result.maxLoanAmount > 0
+        ? `<article class="card range-box">
       <h2>วงเงินกู้โดยประมาณ</h2>
       <p class="section-lead">ช่วงอนุรักษ์นิยมที่ 7.0% ถึงอัตรามาตรฐานที่ 6.0% ต่อปี</p>
       <div class="soft-panel" style="margin-top:12px">
@@ -178,7 +227,7 @@ function resultsMarkup(result: AssessmentResult): string {
       ${
         result.highIncomeDsrUpsideLoan
           ? `<p class="note" style="margin-top:10px">หากธนาคารพิจารณา DSR ได้ถึง 70% สำหรับรายได้สูง วงเงินอาจขึ้นไปได้ราว ${formatBaht(result.highIncomeDsrUpsideLoan)}</p>`
-          : `<p class="note" style="margin-top:10px">บางธนาคารอาจใช้ DSR สูงถึง 70% สำหรับผู้มีรายได้สูงและประวัติเครดิตดี</p>`
+          : ""
       }
     </article>
 
@@ -224,7 +273,9 @@ function resultsMarkup(result: AssessmentResult): string {
           </tbody>
         </table>
       </div>
-    </article>
+    </article>`
+        : ""
+    }
 
     ${
       result.houseFit
@@ -243,12 +294,14 @@ function resultsMarkup(result: AssessmentResult): string {
                 <span>วงเงินตาม LTV สูงสุด</span>
                 <strong>${formatBaht(result.houseFit.maxLoanByLtv)}</strong>
               </div>
-              <div class="metric">
+              <div class="metric ${result.canEstimateDownPayment ? "" : "metric-wide"}">
                 <span>เงินดาวน์โดยประมาณ</span>
-                <strong>${formatBahtRange(result.houseFit.estimatedDownPaymentMin, result.houseFit.estimatedDownPaymentMax)}</strong>
+                <strong>${downPaymentText ?? ""}</strong>
               </div>
             </div>
-            <p class="note" style="margin-top:12px">
+            ${
+              result.canEstimateDownPayment
+                ? `<p class="note" style="margin-top:12px">
               ${
                 result.houseFit.fits
                   ? "วงเงินจากรายได้ครอบคลุมราคาบ้านตามเกณฑ์ LTV แล้ว จึงมีโอกาสยื่นกู้ได้หากเอกสารและราคาประเมินผ่านเกณฑ์"
@@ -256,10 +309,14 @@ function resultsMarkup(result: AssessmentResult): string {
                     ? "วงเงินใกล้เคียงเกณฑ์ อาจต้องเตรียมเงินดาวน์เพิ่ม หรือปรับรายละเอียดผู้กู้ก่อนยื่นจริง"
                     : `ยังมีส่วนต่างประมาณ ${formatBaht(result.houseFit.gapToLtvLoan)} เมื่อเทียบกับวงเงินขั้นต่ำตาม LTV แนะนำให้เพิ่มเงินดาวน์ ลดงบประมาณบ้าน หรือเพิ่มผู้กู้ร่วม`
               }
-            </p>
+            </p>`
+                : ""
+            }
           </article>`
         : ""
     }
+
+    ${approvalGuidanceMarkup(result)}
 
     <article class="card tips-box">
       <h2>คำแนะนำเบื้องต้น</h2>
